@@ -102,8 +102,8 @@ Workers on different networks can connect to one hub with `--transport hub` (`py
 
 The 2025 capstone team:
 
-- Chanakya Gattu (team lead): architecture, backbone and model selection, training, and coordination.
-- A. P. Ramya: DiLoCo setup.
+- Chanakya Gattu (team lead): architecture, backbone and model selection, training, and coordination(DiLoCo setup).
+- A. P. Ramya: Evaluation.
 - P. Sai Harsha: front end and back end.
 - Likhith G: data collection and cleaning.
 
