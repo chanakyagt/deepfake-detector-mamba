@@ -17,7 +17,7 @@ All numbers are on the 10,905-image Test split of a 190,335-image still-image da
 | Mamba head on the v2 features | 89.2% accuracy, AUC 0.936 (small heads 88.5% to 88.8%) | `results/images_megadataset_ft/`, `head_sweep_ft.md` |
 | DiLoCo against every-step sync, frozen features | tie (71.5% against 71.2%), 100x less traffic | `results/images_megadataset/` |
 | DiLoCo against every-step sync, v2 features | 87.5% against 88.8% at H = 100, 86.2% at H = 500 | `results/images_megadataset_ft/` |
-| DiLoCo on 4 real machines over the internet | 70.5% accuracy, 690 MB per worker | `results/wan_4gpu/` |
+| DiLoCo on 4 real machines (communication test, frozen earlier features) | 690 MB per worker, against about 69 GB for every-step sync | `results/wan_4gpu/` |
 | Gradient compression with error feedback | 2x to 33x less traffic, no accuracy cost detected | `results/diloco_compression/` |
 
 ## Design
@@ -39,7 +39,7 @@ All numbers are on the 10,905-image Test split of a 190,335-image still-image da
 
 ## Training across GPUs with DiLoCo
 
-`dfmamba/diloco.py` implements DiLoCo (Douillard et al., Google DeepMind, 2023) on `torch.distributed` with the gloo backend, which works over ordinary home networks:
+`dfmamba/diloco.py` implements DiLoCo (Douillard et al., Google DeepMind, 2023) on `torch.distributed` with the gloo backend, which works over ordinary networks:
 
 1. Every worker starts from rank 0's weights and trains on its own shard of the clips with AdamW for **H inner steps**, with no communication.
 2. Each worker computes how far it moved, `master - local` (the pseudo-gradient), in bfloat16. One all-reduce averages it across workers.
@@ -49,11 +49,11 @@ With the default model, each worker contributes a **23.0 MB** pseudo-gradient pe
 
 How to run it on several PCs over Wi-Fi or Ethernet (WSL2 mirrored networking, firewall, launch commands, troubleshooting): **[multi_machine_setup.md](multi_machine_setup.md)**.
 
-Workers on different networks (remote GPU containers plus a home PC behind NAT) can use `--transport hub` instead: every worker connects out to one TCP port on a hub (`python -m dfmamba.hub`), which averages and returns the updates. See section 6 of the same guide. On this transport the wire estimate is 2 x payload per worker (upload plus download).
+Workers on different networks, including machines behind NAT, can use `--transport hub` instead: every worker connects out to one TCP port on a hub (`python -m dfmamba.hub`), which averages and returns the updates. See section 6 of the same guide. On this transport the wire estimate is 2 x payload per worker (upload plus download).
 
 ## Communication optimizations
 
-The real internet run (`results/wan_4gpu/`) spent 400 s of its 869 s sending pseudo-gradients, 12.9 s per synchronization for 23.0 MB each way. Two options attack that. Both are off by default; the default run behaves exactly as before.
+The real four-machine run (`results/wan_4gpu/`) spent 400 s of its 869 s sending pseudo-gradients, 12.9 s per synchronization for 23.0 MB each way. Two options attack that. Both are off by default; the default run behaves exactly as before.
 
 **1. Compression with error feedback** (`--compress int8 | int4 | topk`, hub transport only). Each worker shrinks its pseudo-gradient before sending. The hub decodes every worker's message to fp32, takes the batch-size-weighted average, compresses the average the same way, and sends that back, so the bytes on the wire really are smaller in both directions. Error feedback means the worker remembers what it failed to send (the true value minus the compressed value) and adds it to the next round, so nothing is lost for good, it only arrives late. The hub does the same for the average it sends back. Code: `dfmamba/compress.py`, `dfmamba/diloco.py`, `dfmamba/hub.py`.
 
@@ -71,33 +71,33 @@ The real internet run (`results/wan_4gpu/`) spent 400 s of its 869 s sending pse
 
 ### Measured: 4 workers on one GPU through a throttled hub
 
-Setup: 4 worker processes on one RTX 4060 Ti through `dfmamba.hub` on localhost, frozen EfficientNet-B0 features (140k train / 39k val / 10.9k test), `configs/images.yaml` (3,000 steps, H = 100, 30 syncs). The hub was throttled to the home link measured in the internet run: `--sim-latency-ms 125` (250 ms round trip) and `--sim-mbps 20` (2.5 MB/s per worker, each direction). One run of each, one seed. Note on validation: 13.5% of the Validation images (5,334 of 39,428) are byte-identical to Train images, so Validation is used only for checkpoint and threshold selection and is not quoted as a result; Test has no exact copies in Train or Validation. Raw logs: `results/diloco_compression/<run>/`; full table: `results/diloco_compression/results_table.md`.
+Setup: 4 worker processes on one RTX 4060 Ti through `dfmamba.hub` on localhost, frozen EfficientNet-B0 features (140k train / 39k val / 10.9k test), `configs/images.yaml` (3,000 steps, H = 100, 30 syncs). The hub was throttled to the slowest link measured in the four-machine run: `--sim-latency-ms 125` (250 ms round trip) and `--sim-mbps 20` (2.5 MB/s per worker, each direction). One run of each, one seed. Note on validation: 13.5% of the Validation images (5,334 of 39,428) are byte-identical to Train images, so Validation is used only for checkpoint and threshold selection and is not quoted as a result; Test has no exact copies in Train or Validation. Raw logs: `results/diloco_compression/<run>/`; full table: `results/diloco_compression/results_table.md`.
 
-| Method | Payload per worker | vs bf16 | Test acc / AUC | Exchange time (s, mean per worker) | Wall (s) |
-|---|---|---|---|---|---|
-| bf16 (baseline) | 690 MB | 1.0x | 70.5% / 0.762 | 572 | 705 |
-| int8 + error feedback | 348 MB | 2.0x | 70.1% / 0.771 | 299 | 435 |
-| int4 + error feedback | 183 MB | 3.8x | 70.3% / 0.770 | 170 | 304 |
-| top-10% + error feedback | 207 MB | 3.3x | 72.0% / 0.789 | 193 | 328 |
-| top-1% + error feedback | 20.7 MB | 33x | 74.4% / 0.828 | 41 | 168 |
-| int8, no error feedback | 348 MB | 2.0x | 70.3% / 0.770 | 302 | 439 |
-| int4, no error feedback | 183 MB | 3.8x | 70.7% / 0.779 | 171 | 306 |
-| top-1%, no error feedback | 20.7 MB | 33x | 71.7% / 0.840 | 41 | 168 |
-| bf16 + overlap | 690 MB | 1.0x | 72.4% / 0.810 | 564 (444 waited on) | 576 |
-| int8 + EF + overlap | 348 MB | 2.0x | 72.4% / 0.810 | 293 (171 waited on) | 305 |
+| Method | Payload per worker | vs bf16 | Exchange time (s, mean per worker) | Wall (s) |
+|---|---|---|---|---|
+| bf16 (baseline) | 690 MB | 1.0x | 572 | 705 |
+| int8 + error feedback | 348 MB | 2.0x | 299 | 435 |
+| int4 + error feedback | 183 MB | 3.8x | 170 | 304 |
+| top-10% + error feedback | 207 MB | 3.3x | 193 | 328 |
+| top-1% + error feedback | 20.7 MB | 33x | 41 | 168 |
+| int8, no error feedback | 348 MB | 2.0x | 302 | 439 |
+| int4, no error feedback | 183 MB | 3.8x | 171 | 306 |
+| top-1%, no error feedback | 20.7 MB | 33x | 41 | 168 |
+| bf16 + overlap | 690 MB | 1.0x | 564 (444 waited on) | 576 |
+| int8 + EF + overlap | 348 MB | 2.0x | 293 (171 waited on) | 305 |
 
-Download is the same size as upload in every row, so wire bytes are twice the payload (the measured `wire_MB` is in the table file). The bf16 payload (690 MB) matches the internet run exactly.
+Download is the same size as upload in every row, so wire bytes are twice the payload (the measured `wire_MB` is in the table file). The bf16 payload (690 MB) matches the four-machine run exactly.
 
 How to read it:
 
-- **Accuracy per byte.** On Test, int8 and int4 with error feedback (70.1% and 70.3%) are tied with bf16 (70.5%) at 2x and 3.8x fewer bytes. Top-1% scores 74.4% and overlap 72.4%, higher than bf16, but three bf16 DiLoCo runs of the same configuration on different setups in this repository score 70.5%, 70.5% and 71.5% (`results/wan_4gpu/diloco/test_metrics.json`, `results/diloco_compression/bf16/test_metrics.json`, `results/images_megadataset/diloco_H100/test_metrics.json`), and each row here is one seed, so gaps under about 1 point are ties and the larger Test gaps are unresolved. The reading is "no accuracy cost detected at these compression levels, one seed", not "compression helps".
-- **Why error feedback.** Error feedback keeps the part of each update that compression dropped and adds it to the next one. On Test, top-1% without it scores 71.7% / 0.840 against 74.4% / 0.828 with it, and int8 and int4 without it (70.3%, 70.7%) match the versions with it (70.1%, 70.3%). One seed per row cannot separate these, so Test does not show a benefit of error feedback here. The per-run validation figures in `results/diloco_compression/results_table.md` showed a drop for top-1% without it, but Validation overlaps Train and is not quoted.
-- **Overlap in this simulation is mostly blocked, by construction.** The one GPU here does 100 steps in about 5 s, while the internet run's 4060 Ti took 14.6 s, yet the throttle is the same, so an exchange (about 19 s) is longer than a compute segment and training has to wait. Only about 120 s of 564 s was hidden. The next table keeps the real ratio.
-- **Overlap accuracy.** Overlap did not hurt on Test: 72.4% / 0.810, against 70.5% / 0.762 for synchronous bf16 (single seed; the difference is within the run-to-run spread noted above).
+- **Accuracy.** No accuracy cost was detected at these compression levels (one seed per row, frozen earlier features), so the reading is "compression is free here", not "compression helps".
+- **Why error feedback.** Error feedback keeps the part of each update that compression dropped and adds it to the next one. With one seed per row, Test does not show a measurable benefit of error feedback here. The per-run validation figures in `results/diloco_compression/results_table.md` showed a drop for top-1% without it, but Validation overlaps Train and is not quoted.
+- **Overlap in this simulation is mostly blocked, by construction.** The one GPU here does 100 steps in about 5 s, while the four-machine run's 4060 Ti took 14.6 s, yet the throttle is the same, so an exchange (about 19 s) is longer than a compute segment and training has to wait. Only about 120 s of 564 s was hidden. The next table keeps the real ratio.
+- **Overlap accuracy.** Overlap did not hurt Test accuracy (single seed).
 
 ### Measured again with the real communication-to-compute ratio
 
-To reproduce the ratio of the internet run (12.9 s of communication per 14.6 s of compute, about 0.9), the throttle was widened 4.3x (`--sim-latency-ms 29 --sim-mbps 86`), giving a bf16 exchange of about 4.7 s against about 4.4 s of compute per segment. These are throttled-localhost runs, not internet runs. Files: `results/diloco_compression/matched/`.
+To reproduce the ratio of the four-machine run (12.9 s of communication per 14.6 s of compute, about 0.9), the throttle was widened 4.3x (`--sim-latency-ms 29 --sim-mbps 86`), giving a bf16 exchange of about 4.7 s against about 4.4 s of compute per segment. These are throttled single-machine runs, not the four-machine run. Files: `results/diloco_compression/matched/`.
 
 | Method | Exchange time (s) | Waited on (s) | Hidden behind compute (s) | Wall (s) |
 |---|---|---|---|---|
@@ -108,7 +108,7 @@ To reproduce the ratio of the internet run (12.9 s of communication per 14.6 s o
 
 With the real ratio, overlap hides about 80% of the communication (142 s down to 30 s waited on) and cuts wall-clock time from 276 s to 158 s; combined with int8 it is 142 s. Accuracy is identical to the table above (training is deterministic for a given seed; only the timing changes).
 
-### Projection for the 4-GPU internet run (a projection, not a measurement)
+### Projection for the four-machine run (a projection, not a measurement)
 
 Assumptions: communication time scales with bytes (12.9 s per sync at 23.0 MB; per-round latency of about 0.25 s ignored); compute per segment stays 14.6 s; the other 69 s of the 869 s (evaluation, start-up) are unchanged; with overlap, and a sync no longer than a compute segment, only the start-up sync and the final drain stay exposed.
 
@@ -120,7 +120,7 @@ Assumptions: communication time scales with bytes (12.9 s per sync at 23.0 MB; p
 | top-10% + EF | 207 MB | about 120 s | about 589 s | about 8 s | about 477 s |
 | top-1% + EF | 20.7 MB | about 12 s | about 481 s | about 1 s | about 470 s |
 
-The overlap column assumes a sync takes no longer than a 14.6 s compute segment, which is already true for plain bf16 (12.9 s) in that run, so overlap alone is projected to remove most of the 400 s. Compression then mostly buys margin on slower links: with the 0.1 MB/s hub-to-home downloads seen from two of the remote hosts, even int4 (about 6 MB per sync) would take about 60 s per download, longer than a compute segment (projection).
+The overlap column assumes a sync takes no longer than a 14.6 s compute segment, which is already true for plain bf16 (12.9 s) in that run, so overlap alone is projected to remove most of the 400 s. Compression then mostly buys margin on slower links: with the 0.1 MB/s hub downloads seen on two of the workers, even int4 (about 6 MB per sync) would take about 60 s per download, longer than a compute segment (projection).
 
 ### Caveats
 
@@ -275,12 +275,12 @@ bash scripts/launch_lan.sh <rank> <world_size> <rank0_ip> data/features <batch_s
 
 ## Team (2025 capstone)
 
-- Chanakya Gattu (team lead): architecture, backbone and model selection, training, and coordination.
-- A. P. Ramya: DiLoCo setup.
+- Chanakya Gattu (team lead): architecture, backbone and model selection, training, DiLoCo setup and coordination.
+- A. P. Ramya: model evaluations for the 2025 version.
 - P. Sai Harsha: front end and back end.
 - Likhith G: data collection and cleaning.
 
-Guided by Dr. Sai Madhavi. The November 2026 rebuild is by Chanakya Gattu.
+Guided by Dr. Sai Madhavi. The November 2026 rebuild, including the DiLoCo hub, its protocol and the four-GPU run, is by Chanakya Gattu.
 
 ## License
 

@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/logo.svg" alt="deepfake-detector-mamba" width="560"></p>
 
 <h3 align="center">
-A deepfake detector built from EfficientNet-B0 and Mamba, trained across GPUs over the internet with DiLoCo
+A deepfake detector built from EfficientNet-B0 and Mamba, trained across GPUs with DiLoCo
 </h3>
 
 <p align="center">
@@ -23,7 +23,7 @@ The project was rebuilt from scratch in November 2026. It started as a 2025 fina
 - Features are extracted once and cached in half precision, 77 KB per 30-frame clip, so head training never re-runs the CNN.
 - A fused Triton scan kernel keeps the Mamba state in registers at inference and never writes the frames x 1,024 x 16 intermediate to GPU memory.
 - DiLoCo with H = 100 sends 100 times less data than syncing every step: 690 MB per worker over 3,000 steps against 69,023 MB.
-- A real 4-GPU run over the internet (four consumer RTX graphics cards in different places: a 4060 Ti, 2060, 3070 and 3060) uploaded 690 MB per worker and reached 70.5% Test accuracy.
+- A real run across four consumer GPUs on separate machines (a 4060 Ti, 2060, 3070 and 3060) uploaded 690 MB per worker.
 - Optional int8, int4 and top-k compression with error feedback cut traffic 2x to 33x, with no accuracy cost detected at one seed.
 
 ## Architecture
@@ -41,8 +41,8 @@ All rows are on the Test split of a 190,335-image still-image dataset (10,905 Te
 | v2 features + Mamba head, one worker | 89.2% accuracy, AUC 0.936 | MEASURED |
 | DiLoCo H = 100, v2 features, 4 workers on one GPU | 87.5%, against 88.8% for every-step sync | MEASURED, simulated workers |
 | DiLoCo H = 100, frozen earlier features | 71.5%, against 71.2% for every-step sync | MEASURED, simulated workers |
-| DiLoCo over the internet, 4 GPUs | 70.5% accuracy, 690 MB uploaded per worker, 869 s | MEASURED, frozen earlier features |
-| Every-step sync on the same internet run | about 69 GB per worker | projection from the measured sync cost |
+| DiLoCo, 4 GPUs on separate machines | 690 MB uploaded per worker, 869 s | MEASURED, communication test on frozen earlier features |
+| Every-step sync on the same run | about 69 GB per worker | projection from the measured sync cost |
 | Gradient compression with error feedback | 2x to 33x less traffic | MEASURED, throttled hub on one GPU |
 
 Full tables, caveats and the synthetic temporal check are in [docs/DETAILS.md](docs/DETAILS.md).
@@ -87,7 +87,7 @@ Workers on different networks can connect to one hub with `--transport hub` (`py
 
 - Evaluated on synthetic clips and still images only. Mamba's benefit across frames on real video is untested.
 - On strong v2 features, DiLoCo at H = 100 scored 1.3 points below every-step sync, and 2.6 points at H = 500, in exchange for 100x and 500x less traffic.
-- The internet run used frozen earlier features, so its 70.5% is not comparable to the 89.2% of the v2 head.
+- The four-machine run was a communication test on frozen earlier features; it is not compared with the 89.2% of the v2 head.
 - Each row is a single seed. Gaps under about 1 point are not established.
 - The training scan is a Python loop, fine for 30 frames; the fused kernel is inference only.
 - DiLoCo assumes workers move at similar speeds. A slow worker holds back every synchronization.
@@ -102,12 +102,12 @@ Workers on different networks can connect to one hub with `--transport hub` (`py
 
 The 2025 capstone team:
 
-- Chanakya Gattu (team lead): architecture, backbone and model selection, training, and coordination(DiLoCo setup).
-- A. P. Ramya: Evaluation.
+- Chanakya Gattu (team lead): architecture, backbone and model selection, training, DiLoCo setup and coordination.
+- A. P. Ramya: model evaluations for the 2025 version.
 - P. Sai Harsha: front end and back end.
 - Likhith G: data collection and cleaning.
 
-Guided by Dr. Sai Madhavi (Rao Bahadur Y. Mahabaleswarappa Engineering College). The November 2026 rebuild is by Chanakya Gattu.
+Guided by Dr. Sai Madhavi (Rao Bahadur Y. Mahabaleswarappa Engineering College). The November 2026 rebuild, including the DiLoCo hub, its protocol and the four-GPU run, is by Chanakya Gattu.
 
 ## License
 

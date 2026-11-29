@@ -1,6 +1,6 @@
 # Running DiLoCo across several PCs on one network
 
-This guide is for 2-4 Windows PCs with NVIDIA GPUs (for example an RTX 4060 Ti desktop and RTX 3050 / 4050 laptops), each training with WSL2, connected over home Wi-Fi or Ethernet.
+This guide is for 2-4 Windows PCs with NVIDIA GPUs (for example an RTX 4060 Ti desktop and RTX 3050 / 4050 laptops), each training with WSL2, connected over Wi-Fi or Ethernet.
 
 Training runs on cached EfficientNet features (see the README), so each worker needs well under 1 GB of GPU memory. A 4 GB laptop GPU is enough.
 
@@ -41,7 +41,7 @@ networkingMode=mirrored
 wsl --shutdown
 ```
 
-3. Allow inbound connections to WSL from the LAN. These are firewall changes, so make them yourself, only on a trusted home network, and undo them after training. In PowerShell as administrator:
+3. Allow inbound connections to WSL from the LAN. These are firewall changes, so make them yourself, only on a trusted private network, and undo them after training. In PowerShell as administrator:
 
 ```powershell
 Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
@@ -53,7 +53,7 @@ To undo it later:
 Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Block
 ```
 
-4. Find each machine's LAN address inside WSL with `ip -br -4 addr`. Pick the one on your home network, for example `192.168.1.23`.
+4. Find each machine's LAN address inside WSL with `ip -br -4 addr`. Pick the one on your local network, for example `192.168.1.23`.
 
 ## 3. Check the network before training
 
@@ -102,13 +102,13 @@ To compare against synchronizing every step on the same machines, add `--mode al
 - **"Connection reset" midway:** a laptop slept or switched Wi-Fi networks. Disable sleep while training.
 - **Wrong interface:** set it by hand, for example `GLOO_SOCKET_IFNAME=eth1 bash scripts/launch_lan.sh ...`.
 
-## 6. Over the internet (machines in different places)
+## 6. Machines on different networks
 
-Sections 1-5 need every PC on one network. This section is for workers in different places: GPU machines in containers that expose only a few ports, plus your home PC behind a router.
+Sections 1-5 need every PC on one network. This section is for workers on different networks: machines that expose only a few ports, or a PC behind a router.
 
-**How it works.** The normal setup (gloo) makes every worker open random ports to every other worker. Containers often expose only a few ports, and your home PC cannot accept connections from outside. So here every worker connects **out** to one small program, the **hub**, on a single TCP port. Each round the hub collects every worker's update, averages it (weighted by batch size, as before) and sends the result back. Nobody ever connects to the home PC.
+**How it works.** The normal setup (gloo) makes every worker open random ports to every other worker. Some machines expose only a few ports, and a PC behind a router cannot accept incoming connections. So here every worker connects **out** to one small program, the **hub**, on a single TCP port. Each round the hub collects every worker's update, averages it (weighted by batch size, as before) and sends the result back. Nobody ever connects to a worker.
 
-The cost of this design: the hub receives N updates and sends N results every round, so its internet link carries N x 23 MB each way per round (default model, bfloat16). The numbers in the training log use these rules:
+The cost of this design: the hub receives N updates and sends N results every round, so its network link carries N x 23 MB each way per round (default model, bfloat16). The numbers in the training log use these rules:
 
 - `payload_MB_sent`: what this worker uploaded (23.0 MB per round).
 - `wire_MB_est`: **2 x payload per worker** (upload plus download). Gloo ring estimate is 2(N-1)/N x payload, so the two are not directly comparable.
@@ -152,7 +152,7 @@ export DFM_HUB_TOKEN=pick-a-long-random-string
 
 ### 6.3 Measure the round-trip time first
 
-From each worker (and from the home PC) to the hub machine, using the hub public IP:
+From each worker to the hub machine, using the hub address:
 
 ```bash
 bash scripts/launch_wan.sh ping HUBIP
@@ -181,7 +181,7 @@ bash scripts/launch_wan.sh worker 1 3 HUBIP:41234 /workspace/features 32 diloco 
 
 The last two arguments are the mode and H.
 
-**Your home PC** (rank 2, WSL2 or Linux). It only makes an outbound connection, so no firewall or router changes are needed:
+**A PC behind a router** (rank 2, WSL2 or Linux). It only makes an outbound connection, so no firewall or router changes are needed:
 
 ```bash
 export DFM_HUB_TOKEN=pick-a-long-random-string
